@@ -8,11 +8,11 @@ def train_tokenizer(
     text: str,
     target_vocab_size: int,
 ) -> RustTokenizer:
-    """Returns default tokenizer if text is empty, or target_vocab_size below 257"""
-    
-    tokenizer = RustTokenizer.train(text, target_vocab_size)
-    return tokenizer
-    
+    if target_vocab_size < 256:
+        raise ValueError("vocab_size must allow 256 bytes plus the special tokens")
+    return RustTokenizer.train(text, target_vocab_size)
+
+
 def save_tokenizer(
     tokenizer: RustTokenizer,
     path: str | Path,
@@ -24,7 +24,8 @@ def save_tokenizer(
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     tokenizer.save(str(destination))
-    
+
+
 def load_tokenizer(path: str | Path) -> RustTokenizer:
     source = Path(path)
 
@@ -37,26 +38,22 @@ def load_tokenizer(path: str | Path) -> RustTokenizer:
 
 
 class LLMTokenizer:
-    """
-    A Python wrapper that manages special tokens
-    """
+    SPECIAL = ("<|endoftext|>", "<|user|>", "<|bot|>")
+
     def __init__(self, base_tokenizer: RustTokenizer):
         self.base = base_tokenizer
         self.base_vocab_size = base_tokenizer.vocab_size()
-    
         self.special_tokens = {
-            "<|endoftext|>": self.base_vocab_size,     # 8189
-            "<|user|>": self.base_vocab_size + 1,      # 8190
-            "<|bot|>": self.base_vocab_size + 2        # 8191
+            token: self.base_vocab_size + i for i, token in enumerate(self.SPECIAL)
         }
         self.inv_special_tokens = {v: k for k, v in self.special_tokens.items()}
         self.special_token_pattern = re.compile(
             "(" + "|".join(re.escape(token) for token in self.special_tokens) + ")"
         )
-        
+
     def vocab_size(self):
         return self.base_vocab_size + len(self.special_tokens)
-        
+
     def encode(self, text: str) -> list[int]:
         ids: list[int] = []
 
@@ -75,7 +72,7 @@ class LLMTokenizer:
     def decode(self, ids: list[int]) -> str:
         result = []
         current_chunk = []
-        
+
         for idx in ids:
             if idx in self.inv_special_tokens:
                 if current_chunk:
@@ -84,31 +81,8 @@ class LLMTokenizer:
                 result.append(self.inv_special_tokens[idx])
             else:
                 current_chunk.append(idx)
-                
+
         if current_chunk:
             result.append(self.base.decode(current_chunk))
-            
+
         return "".join(result)
-
-def train_or_load_tokenizer(
-    text: str,
-    path: str | Path,
-    target_vocab_size: int,
-) -> LLMTokenizer:
-    source = Path(path)
-
-    if source.exists() and source.is_dir():
-        raise IsADirectoryError(f"Tokenizer path is a directory: {source}")
-
-    if not source.exists():
-        tokenizer = train_tokenizer(text, target_vocab_size - 3)
-        save_tokenizer(tokenizer, source)
-        return LLMTokenizer(tokenizer)
-
-    tokenizer = load_tokenizer(source)
-
-    if tokenizer.vocab_size() < target_vocab_size - 3:
-        tokenizer = train_tokenizer(text, target_vocab_size - 3)
-        save_tokenizer(tokenizer, source)
-
-    return LLMTokenizer(tokenizer)

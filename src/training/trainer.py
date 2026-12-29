@@ -17,6 +17,8 @@ class EvaluationMetrics:
 
 @dataclass
 class TrainingHistory:
+    epoch: int = 0
+    step: int = 0
     evaluations: list[EvaluationMetrics] = field(default_factory=list)
 
 
@@ -63,13 +65,18 @@ def evaluate_loss(
     model.eval()
     total_loss = 0.0
     batch_count = 0
+    token_count = 0
 
     try:
         for input_ids, target_ids in data_loader:
             input_ids = input_ids.to(device)
             target_ids = target_ids.to(device)
             logits = model(input_ids)
-            total_loss += compute_language_model_loss(logits, target_ids).item()
+            total_loss += (
+                compute_language_model_loss(logits, target_ids).item()
+                * target_ids.numel()
+            )
+            token_count += target_ids.numel()
             batch_count += 1
 
             if max_batches is not None and batch_count >= max_batches:
@@ -80,7 +87,7 @@ def evaluate_loss(
     if batch_count == 0:
         raise ValueError("data_loader produced no evaluation batches")
 
-    return total_loss / batch_count
+    return total_loss / token_count
 
 
 def train_model(
@@ -93,6 +100,7 @@ def train_model(
     evaluation_interval: int,
     evaluation_batches: int,
     max_gradient_norm: float | None = None,
+    history: TrainingHistory | None = None,
     on_evaluation: Callable[[EvaluationMetrics], None] | None = None,
 ) -> TrainingHistory:
     """Optimize a language model and periodically record train/validation loss."""
@@ -106,14 +114,15 @@ def train_model(
         raise ValueError("max_gradient_norm must be positive when provided")
 
     model.to(device)
-    history = TrainingHistory()
-    global_step = 0
-    last_evaluation_step = 0
+    if history is None:
+        history = TrainingHistory()
 
-    for epoch in range(1, num_epochs + 1):
+    for _ in range(num_epochs):
+        history.epoch += 1
         model.train()
-        last_training_loss: float | None = None
-        for input_ids, target_ids in train_loader:
+        if not len(train_loader):
+            raise ValueError("train_loader produced no training batches")
+        for batch, (input_ids, target_ids) in enumerate(train_loader, start=1):
             input_ids = input_ids.to(device)
             target_ids = target_ids.to(device)
 
@@ -126,15 +135,14 @@ def train_model(
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_gradient_norm)
 
             optimizer.step()
-            global_step += 1
-            last_training_loss = loss.item()
+            history.step += 1
 
-            if global_step % evaluation_interval != 0:
+            if history.step % evaluation_interval and batch != len(train_loader):
                 continue
 
             metrics = EvaluationMetrics(
-                epoch=epoch,
-                step=global_step,
+                epoch=history.epoch,
+                step=history.step,
                 train_loss=loss.item(),
                 validation_loss=evaluate_loss(
                     model,
@@ -144,29 +152,7 @@ def train_model(
                 ),
             )
             history.evaluations.append(metrics)
-            last_evaluation_step = global_step
             if on_evaluation is not None:
                 on_evaluation(metrics)
-
-        if last_training_loss is None:
-            raise ValueError("train_loader produced no training batches")
-        if global_step == last_evaluation_step:
-            continue
-
-        metrics = EvaluationMetrics(
-            epoch=epoch,
-            step=global_step,
-            train_loss=last_training_loss,
-            validation_loss=evaluate_loss(
-                model,
-                validation_loader,
-                device,
-                max_batches=evaluation_batches,
-            ),
-        )
-        history.evaluations.append(metrics)
-        last_evaluation_step = global_step
-        if on_evaluation is not None:
-            on_evaluation(metrics)
 
     return history

@@ -9,37 +9,37 @@ class GPTModel(nn.Module):
     def __init__(
         self,
         vocab_size: int,
-        model_dimension: int,
-        max_context_length: int,
-        num_of_heads: int,
-        num_of_layers: int,
+        d_model: int,
+        context_length: int,
+        n_heads: int,
+        n_layers: int,
         dropout: float = 0.0,
         ff_expansion_factor: int = 4,
     ) -> None:
         super().__init__()
 
-        if num_of_layers <= 0:
-            raise ValueError("num_of_layers must be positive")
+        if n_layers <= 0:
+            raise ValueError("n_layers must be positive")
 
         self.embedding = TokenAndPositionEmbedding(
             vocab_size=vocab_size,
-            model_dimension=model_dimension,
-            max_context_length=max_context_length,
+            d_model=d_model,
+            context_length=context_length,
             dropout=dropout,
         )
         self.blocks = nn.ModuleList(
             [
                 TransformerBlock(
-                    num_of_heads=num_of_heads,
-                    model_dimension=model_dimension,
+                    n_heads=n_heads,
+                    d_model=d_model,
                     dropout=dropout,
                     ff_expansion_factor=ff_expansion_factor,
                 )
-                for _ in range(num_of_layers)
+                for _ in range(n_layers)
             ]
         )
-        self.final_norm = LayerNorm(model_dimension)
-        self.output_projection = nn.Linear(model_dimension, vocab_size, bias=False)
+        self.final_norm = LayerNorm(d_model)
+        self.output_projection = nn.Linear(d_model, vocab_size, bias=False)
 
     def forward(
         self,

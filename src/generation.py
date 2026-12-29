@@ -1,17 +1,17 @@
 import torch
-
-from model.gpt import GPTModel
+from torch import nn
 
 
 @torch.no_grad()
 def generate_tokens(
-    model: GPTModel,
+    model: nn.Module,
     token_ids: torch.Tensor,
     max_new_tokens: int,
     context_length: int,
     temperature: float = 1.0,
     top_k: int | None = None,
     allowed_token_ids: torch.Tensor | None = None,
+    stop_ids: tuple[int, ...] = (),
 ) -> torch.Tensor:
     """Append sampled token IDs to one batch of prompt token IDs."""
     if token_ids.ndim != 2:
@@ -68,6 +68,8 @@ def generate_tokens(
 
             probabilities = torch.softmax(next_token_logits, dim=-1)
             next_token = torch.multinomial(probabilities, num_samples=1)
+            if stop_ids and next_token.numel() == 1 and next_token.item() in stop_ids:
+                break
             token_ids = torch.cat((token_ids, next_token), dim=1)
     finally:
         model.train(was_training)

@@ -23,10 +23,10 @@ class TrainingUtilityTests(unittest.TestCase):
     def test_generation_appends_requested_number_of_tokens(self):
         model = GPTModel(
             vocab_size=20,
-            model_dimension=4,
-            max_context_length=4,
-            num_of_heads=2,
-            num_of_layers=1,
+            d_model=4,
+            context_length=4,
+            n_heads=2,
+            n_layers=1,
         )
         prompt_ids = torch.tensor([[1, 2]], dtype=torch.long)
 
@@ -50,10 +50,10 @@ class TrainingUtilityTests(unittest.TestCase):
     def test_training_evaluates_at_the_end_of_a_short_epoch(self):
         model = GPTModel(
             vocab_size=10,
-            model_dimension=4,
-            max_context_length=4,
-            num_of_heads=2,
-            num_of_layers=1,
+            d_model=4,
+            context_length=4,
+            n_heads=2,
+            n_layers=1,
         )
         input_ids = torch.randint(10, (2, 3), dtype=torch.long)
         target_ids = torch.randint(10, (2, 3), dtype=torch.long)

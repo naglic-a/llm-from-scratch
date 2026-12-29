@@ -1,0 +1,2 @@
+# Only add settings you want to override. Defaults live in src/config.py.
+text = "philosophy.txt"

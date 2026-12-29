@@ -1,0 +1,108 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[serbian]{babel}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{cite}
+\usepackage{geometry}
+\geometry{a4paper, margin=2.5cm}
+
+\title{Razvoj i Optimizacija Velikih Jezičkih Modela: Od Osnovne Implementacije do Modernih Arhitektura}
+\author{Ime Prezime}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Ovaj rad analizira arhitekturu i proces razvoja sopstvenog Velikog Jezičkog Modela (LLM) pod nazivom \textit{llm-from-scratch}. Model se zasniva na arhitekturi Generativnih Pre-treniranih Transformera (GPT), a implementiran je u radnom okviru PyTorch. Posebna pažnja posvećena je implementaciji \textit{Byte-Pair Encoding} (BPE) tokenizatora u programskom jeziku Rust radi postizanja visokih performansi, kao i procesu \textit{Instruction Fine-Tuning}-a za prilagođavanje modela u obliku \textit{chatbot}-a. Pored detaljnog pregleda postojeće arhitekture, rad istražuje tehnike koje moderne LLM-ove čine "pametnim" i izuzetno efikasnim, uključujući \textit{KV Caching}, metode rezonovanja (\textit{Chain-of-Thought}), te strategije naknadnog treniranja poput \textit{RLHF} i \textit{DPO}.
+\end{abstract}
+
+\section{Uvod}
+U poslednjoj deceniji, procesiranje prirodnog jezika (NLP) doživelo je revoluciju usled pojave arhitekture Transformera \cite{vaswani2017attention}. Veliki jezički modeli (LLM), poput onih iz GPT (Generative Pre-trained Transformer) serije \cite{radford2019language}, postali su dominantan pristup za rešavanje širokog spektra zadataka – od prevođenja, preko generisanja koda, do kompleksnog rezonovanja. 
+
+Glavni cilj projekta \textit{llm-from-scratch} je demistifikacija ovih modela kroz samostalnu, kompletnu implementaciju od nule. Projekat obuhvata sve faze razvoja jezičkog modela: od obrade teksta i tokenizacije, preko definisanja dubokih neuronskih mreža i mehanizama pažnje, do pre-treninga i konačnog \textit{fine-tuning}-a za specifične zadatke. U radu će se analizirati delovi sistema bazirani na praćenim i komitovanim fajlovima ovog projekta, kao i pravci budućeg razvoja u kontekstu današnjih *state-of-the-art* rešenja.
+
+\section{Arhitektura Modela}
+Osnova \textit{llm-from-scratch} projekta je GPT arhitektura, implementirana u programskom jeziku Python koristeći PyTorch biblioteku. Arhitektura se oslanja na dekoderski (samo-regresivni) deo Transformer mreže.
+
+\subsection{Mehanizam Pažnje i Kauzalno Maskiranje}
+Centralni deo modela je modul za višestruku pažnju (Multi-Head Attention), implementiran u \texttt{src/model/attention.py}. Za razliku od standardnog mehanizma pažnje, GPT koristi \textit{kauzalno maskiranje}. Prilikom računanja rezultata mehanizma pažnje ($Attention(Q, K, V)$), matrica rezultata se maskira gornje-trougaonom matricom negativnih beskonačnosti, što sprečava model da "vidi" buduće tokene u sekvenci. Ovo osigurava da predviđanje $i$-tog tokena zavisi isključivo od prethodnih $i-1$ tokena, što je ključno za autoregresivno generisanje teksta.
+
+\subsection{Embedinzi i Poziciono Kodiranje}
+Kako Transformer arhitektura nema ugrađeno razumevanje redosleda reči, projekat koristi apsolutne pozicione embedinge (\texttt{src/model/embeddings.py}). Svaki ulazni token dobija svoj reprezentativni vektor na osnovu identifikatora iz rečnika, kom se dodaje vektor zasnovan na apsolutnoj poziciji u kontekstu. Iako moderne arhitekture teže ka rotacionim embedinzima, apsolutni embedinzi su jednostavni i efikasni za početne inkrementalne modele sa fiksnim maksimalnim kontekstom.
+
+\subsection{Normalizacija i Kompozicija Blokova}
+Model koristi takozvanu \textit{Pre-LayerNorm} arhitekturu u Transformer blokovima (\texttt{src/model/transformer.py}). Slojevi normalizacije primenjuju se neposredno pre mehanizma pažnje i \textit{Feed-Forward} mreže, dok se izlazi sabiraju pomoću rezidualnih (preskočnih) veza. Ovakav pristup značajno stabilizuje gradijente prilikom treninga dubokih mreža, sprečavajući probleme njihovog isčezavanja ili eksplodiranja.
+
+\section{Tokenizacija i BPE Algoritam}
+Pre nego što model može obraditi tekst, on se mora prevesti u niz brojeva (tokena). U okviru projekta, napravljen je nativni \textit{Byte-Pair Encoding} (BPE) tokenizator od nule u programskom jeziku Rust (\texttt{src/data/tokenizer.py}), koji je povezan sa Python ekosistemom pomoću \texttt{PyO3} i \texttt{Maturin} alata. 
+
+Rust backend značajno ubrzava proces tokenizacije korišćenjem više-nitnog (multi-threading) paralelizma preko biblioteke \texttt{Rayon}. Na ovo je nadograđen Python \textit{wrapper} \texttt{LLMTokenizer}, koji uvodi podršku za specijalne tokene kao što su \texttt{<|endoftext|>}, \texttt{<|user|>}, i \texttt{<|bot|>}. Ovi tokeni su od presudnog značaja za očuvanje integriteta granica dokumenata i strukture razgovora tokom procesa *fine-tuning*-a. Model je podešen da poseduje tačno 8192 tokena, što je optimizovan broj usklađen sa hardverskim mogućnostima (Tensor Cores) za brzo izvršavanje.
+
+\section{Pre-Trening i Fino Podešavanje}
+Treniranje modela obavlja se u dve osnovne faze koje odražavaju paradigmu modernih LLM-ova.
+
+\subsection{Pre-Training faza}
+Model se prvo podvrgava samonadgledanom (self-supervised) učenju na velikom korpusu tekstova. Korišćen je \textit{WikiText} skup podataka izveden sa \textit{HuggingFace}-a. Na kraju svakog posebnog dokumenta (članka) ubacivan je token \texttt{<|endoftext|>}, kako bi model naučio da ne povezuje kontekste nepovezanih članaka. U ovoj fazi, model uči pravila sintakse, semantike i stiče osnovno znanje o svetu predviđanjem naredne reči.
+
+\subsection{Instruction Fine-Tuning}
+Kako bi pre-trenirani model postao interaktivni *chatbot*, sprovedeno je takozvano fino podešavanje na instrukcijama. Razvijen je proces pretvaranja filozofskih tekstova sa projekta \textit{Gutenberg} u dijaloški format pomoću specijalnih tokena \texttt{<|user|>} i \texttt{<|bot|>}. Kroz ovo dodatno učenje uz smanjenu brzinu učenja (learning rate), model menja svoje ponašanje iz jednostavnog generatora teksta u entitet koji prati format pitanja i odgovora. U repozitorijumu, proces obuke se pokreće putem \texttt{scripts/train.py}, dok \texttt{scripts/chat.py} demonstrira interaktivnu petlju uživo.
+
+\section{Šta LLM-ove čini "pametnim" i Pravci Budućeg Razvoja}
+Iako je implementirani model impresivan dokaz koncepta, moderni modeli zatvorenog i otvorenog koda (GPT-4, Llama 3, DeepSeek) oslanjaju se na niz dodatnih mehanizama za postizanje nadljudskih performansi.
+
+\subsection{KV Caching}
+Kao što je istaknuto u dnevniku projekta (\texttt{JOURNAL.md}), sledeći ključni korak u optimizaciji lokalnog modela je \textit{KV Caching}. Prilikom autoregresivnog generisanja odgovora, trenutna implementacija ponovo izračunava vrednosti čitavog prethodnog konteksta za svaku novu reč. Keširanjem Ključeva (Keys - K) i Vrednosti (Values - V) iz prethodnih iteracija, kompleksnost generisanja pojedinačnog tokena smanjuje se sa $O(N^2)$ na $O(N)$. Ovo obezbeđuje dramatično ubrzanje u *chatbot* primenama i predstavlja standard u industriji.
+
+\subsection{Skaliranje Modela (Scaling Laws)}
+Eksperimentalno je dokazano da "pamet" LLM-a skalira srazmerno sa brojem parametara, veličinom skupa podataka i količinom računske moći (Compute) uložene u trening \cite{kaplan2020scaling}. Iako su ovi modeli u suštini "stohastički papagaji", ogromna kompresija celokupnog internet znanja unutar težina mreže (weights) stvara unutrašnje reprezentacije i koncepte koje doživljavamo kao inteligenciju i razumevanje.
+
+\subsection{Mehanizmi Rezonovanja (Chain-of-Thought)}
+Jedan od najvećih skokova u mogućnostima LLM-ova je uvođenje *Chain-of-Thought* (CoT) rezonovanja \cite{wei2022chain}. Umesto da modeli odmah generišu direktan odgovor, uče se da dekonstruišu problem korak po korak. Upravo kako je planirano i u samom projektu kroz \texttt{<|thought|>} tokene, modeli poput \textit{OpenAI o1} ili \textit{DeepSeek-R1} generišu skrivene "misli" pre konačnog odgovora. Na ovaj način prevazilaze sopstvena autoregresivna ograničenja i vrše iterativne logičke provere i korekcije na nivou koji podseća na "Sistem 2" ljudskog razmišljanja po Danijelu Kanemanu.
+
+\subsection{Alignment (RLHF i DPO)}
+Pre-trenirani modeli generišu tekstove na osnovu distribucije sa interneta, koja često sadrži nepoželjan ili netačan sadržaj. Da bi LLM postao asistent bezbedan za korišćenje, primenjuje se post-treniranje zasnovano na ljudskim povratnim informacijama \cite{ouyang2022training}. Tehnike kao što je RLHF (\textit{Reinforcement Learning from Human Feedback}) koriste mehanizme učenja potkrepljivanjem kako bi maksimizovale nagradu modela (pomoću posebnog *Reward Modela* koga obučavaju ljudi). U novije vreme, DPO (\textit{Direct Preference Optimization}) matematički pojednostavljuje ovaj proces, omogućavajući direktno fino podešavanje modela kroz baze "preferiranih" naspram "odbačenih" odgovora. Ovi procesi uče model da bude istinoljubiv (truthful), bezopasan (harmless) i koristan (helpful).
+
+\subsection{Moderne Arhitektonske Inovacije}
+Da bi se podržao ogromni kontekstualni prostor, arhitektura pažnje je vremenom napredovala:
+\begin{itemize}
+    \item \textbf{RoPE (Rotary Position Embedding):} Umesto apsolutnih embedinga koje koristi naš model, RoPE \cite{su2024roformer} kombinuje prednosti apsolutnog i relativnog pozicioniranja kroz matematičke rotacije vektora, omogućavajući lakšu ekstrapolaciju na sekvence mnogo duže od onih viđenih u treningu.
+    \item \textbf{GQA (Grouped-Query Attention):} Za efikasnije deljenje i skladištenje KV keš memorije, uvodi se grupisanje glava u pažnji čime se postiže balans između brzine generisanja i tačnosti.
+    \item \textbf{Mixture of Experts (MoE):} Skaliranje broja parametara bez eksplozije troškova postiže se *MoE* mrežama. Model poseduje ogroman broj specijalizovanih pod-mreža (experata), a mehanizam rutiranja (routing) bira svega par odgovarajućih za određeni token u run-time-u.
+\end{itemize}
+
+\section{Zaključak}
+Projekat \textit{llm-from-scratch} uspešno demonstruje esencijalne gradivne blokove koji pokreću revolucionarna rešenja u sferi veštačke inteligencije danas. Analizirana implementacija od nule razbija crnu kutiju ovih tehnologija, prikazujući kako matematičke transformacije i efikasni tokenizatori zajedničkim radom uče šablone ljudskog jezika. Prepoznavanjem nedostataka trenutne arhitekture i projektovanjem budućih integracija poput KV keširanja, CoT mehanizama i DPO post-treniranja, stvara se čvrsta baza za razumevanje tehnologija koje će u narednim godinama samo nastavljati da oblikuju svet kompjuterskih nauka.
+
+\begin{thebibliography}{9}
+\bibitem{vaswani2017attention} 
+Vaswani, A., Shazeer, N., Parmar, N., Uszkoreit, J., Jones, L., Gomez, A. N., ... \& Polosukhin, I. (2017).
+\textit{Attention is all you need}. Advances in neural information processing systems, 30.
+
+\bibitem{radford2019language}
+Radford, A., Wu, J., Child, R., Luan, D., Amodei, D., \& Sutskever, I. (2019).
+\textit{Language models are unsupervised multitask learners}. OpenAI blog, 1(8), 9.
+
+\bibitem{kaplan2020scaling}
+Kaplan, J., McCandlish, S., Henighan, T., Brown, T. B., Chess, B., Child, R., ... \& Amodei, D. (2020).
+\textit{Scaling laws for neural language models}. arXiv preprint arXiv:2001.08361.
+
+\bibitem{wei2022chain}
+Wei, J., Wang, X., Schuurmans, D., Bosma, M., Xia, F., Chi, E., ... \& Zhou, D. (2022).
+\textit{Chain-of-thought prompting elicits reasoning in large language models}. Advances in neural information processing systems, 35, 24824-24837.
+
+\bibitem{ouyang2022training}
+Ouyang, L., Wu, J., Jiang, X., Almeida, D., Wainwright, C., Mishkin, P., ... \& Lowe, R. (2022).
+\textit{Training language models to follow instructions with human feedback}. Advances in Neural Information Processing Systems, 35, 27730-27744.
+
+\bibitem{su2024roformer}
+Su, J., Lu, Y., Pan, S., Murtadha, A., Bo, W., \& Liu, Y. (2024).
+\textit{Roformer: Enhanced transformer with rotary position embedding}. Neurocomputing, 568, 127063.
+\end{thebibliography}
+
+\end{document}
